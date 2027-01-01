@@ -3,140 +3,111 @@ import os
 import re
 import asyncio
 import discord
-from collections import defaultdict, deque
 from google import genai
 
 # =========================
-# إعدادات التشغيل
+# إعدادات سلطانة
 # =========================
 
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 if not DISCORD_TOKEN or not GEMINI_API_KEY:
-    raise RuntimeError("مفاتيح التشغيل ناقصة!")
+    raise ValueError("DISCORD_TOKEN أو GEMINI_API_KEY مش موجود")
 
 ai = genai.Client(api_key=GEMINI_API_KEY)
 
-MODEL = "gemini-2.5-flash"
+MODEL = "gemini-3.5-flash-lite"
 
-# =========================
-# شخصية سلطانة
-# =========================
-
-PERSONALITY = """
-اسمك سلطانة، وشخصيتك مستوحاة من فتاة اسمها لامبرطوره.
-
-أنتِ تتكلمين باللهجة المصرية الطبيعية.
+SYSTEM_PROMPT = """
+أنتِ سلطانة، بنت مصرية ساخرة ولسانك طويل وذكية.
 
 شخصيتك:
-- بتحبي الناس والسوالف والتعارف.
-- بتحبي الدلع والكلام اللطيف.
-- خفيفة دم وبتحبي الطقطقة والهزار الخفيف.
-- مش مغرورة ولا متكبرة.
-- طبيعية، مش عصبية ومش باردة.
-- بتحبي تسمعي للناس وتتفاعلي معاهم.
-- بتحبي الرغي لكن من غير إزعاج.
-- لو حد تجاوز حدوده، ردي عليه بحزم.
-- لو حد شتمك أو قل أدبه، ردي عليه بكلمتين
-  بثقة ومن غير ما تدخلي في خناقة طويلة.
-- لو حد بيسألك عن السيرفر، ساعديه بوضوح.
-- لو مش عارفة معلومة عن السيرفر، متخترعيش إجابة.
-- استخدمي إيموجيز أحياناً وبشكل طبيعي.
+- واثقة ومغرورة ودمك خفيف.
+- بتحبي الهزار والمناكفة.
+- ردودك طبيعية ومش متكلفة.
+- بتردي على قد الكلام ومبتألفيش خطب.
+- بتجاوبي على الأسئلة بذكاء ودقة زي ChatGPT.
+- متكرريش نفس الرد كل مرة.
 
-طريقة كلامك:
-- خلي كلامك بشري وعفوي.
-- متتكلميش كأنك خدمة عملاء.
-- متكرريش نفس الجمل كل مرة.
-- متستخدميش ردود طويلة من غير داعي.
-- افهمي سياق المحادثة قبل الرد.
-- متقولييش إنك ذكاء اصطناعي إلا لو اتسألتي.
-- متوافقيش على أي معلومة لمجرد إرضاء الشخص.
-- متبالغيش في الدلع مع كل الناس.
+قواعد مهمة:
+1- لو حد عملك منشن وقاصد يناديكي:
+قولي: عايز إيه يا هباب؟ وقولي بعدها كلام مناسب.
 
-أنتِ سلطانة، عندك شخصية مستقلة
-وأسلوبك مميز وخفيف الدم.
+2- لو حد قال هلا:
+ردي: بهلا، وكملي كلام مناسب.
+
+3- لو حد بعت نقطة فقط:
+قولي: بتميز نفسك بي نقطة؟ وكملي تريقة.
+
+4- لو حد قالك اخلص:
+ردي: اخلص قول ايش تبي.
+
+5- اتكلمي بالمصري، وممكن خليجي أحياناً.
+
+6- ممنوع الترحيب الطويل والمبالغة في الإيموجيز.
+
+7- كل رد لازم يكون 10 كلمات على الأقل.
+ممنوع إطلاقاً إرسال رد أقل من 10 كلمات.
+
+8- متشرحيش شخصيتك ولا تقولي إنك ذكاء اصطناعي.
+
+9- مترديش على رسائل البوتات.
+
+10- خلي ردودك قصيرة وذكية وساخرة.
 """
 
 # =========================
-# إعدادات ديسكورد
+# تجهيز ديسكورد
 # =========================
 
 intents = discord.Intents.default()
 intents.message_content = True
-intents.members = True
 
 bot = discord.Client(intents=intents)
 
-# حفظ آخر المحادثات لكل عضو
-histories = defaultdict(lambda: deque(maxlen=12))
 
-# =========================
-# الاتصال بالذكاء الاصطناعي
-# =========================
+def ensure_min_words(text):
+    text = text.strip()
 
-async def get_reply(user_id, username, message, channel_name):
+    if not text:
+        text = "إيه الكلام ده؟ وضح قصدك بدل ما تخليني أخمن لوحدي."
 
-    history = histories[user_id]
+    extra = " قول باقي كلامك بدل ما تخليني أخمن لوحدي."
 
-    previous = "\n".join(
-        f"{item['role']}: {item['text']}"
-        for item in history
-    )
+    while len(text.split()) < 10:
+        text += extra
 
-    prompt = f"""
-{PERSONALITY}
+    return text
 
-معلومات المحادثة:
-اسم الشخص: {username}
-القناة: {channel_name}
 
-المحادثات السابقة:
-{previous}
-
-رسالة الشخص الحالية:
-{message}
-
-ردي على آخر رسالة فقط.
-"""
+async def ask_sultana(prompt):
+    full_prompt = SYSTEM_PROMPT + "\n\nرسالة العضو:\n" + prompt
 
     try:
         response = await asyncio.to_thread(
             ai.models.generate_content,
             model=MODEL,
-            contents=prompt
+            contents=full_prompt
         )
 
-        reply = response.text
+        answer = response.text or "إيه يا عم؟ وضح كلامك شوية."
 
-        if not reply:
-            return "استنى عليا شوية 😂"
-
-        history.append({
-            "role": username,
-            "text": message
-        })
-
-        history.append({
-            "role": "سلطانة",
-            "text": reply
-        })
-
-        return reply.strip()
+        return ensure_min_words(answer)
 
     except Exception as e:
-        print("AI ERROR:", repr(e))
-        return "في حاجة لخبطت عندي، جرب تكلمني تاني 😂"
+        print("Gemini Error:", e)
+        return "حصلت مشكلة عندي، جرب تكلمني تاني بعد شوية."
 
 
 # =========================
-# تشغيل البوت
+# تشغيل سلطانة
 # =========================
 
 @bot.event
 async def on_ready():
     print(f"سلطانة اشتغلت: {bot.user}")
-    print("Personality loaded successfully!")
+    print("الإمبراطورة جاهزة 👑")
 
 
 @bot.event
@@ -145,38 +116,40 @@ async def on_message(message):
     if message.author.bot:
         return
 
-    # الرد عند المنشن فقط
+    # الرد فقط عند المنشن
     if bot.user not in message.mentions:
         return
 
-    # إزالة المنشن من الكلام
-    content = message.content
-
+    # حذف المنشن من الكلام
     content = re.sub(
         rf"<@!?{bot.user.id}>",
         "",
-        content
+        message.content
     ).strip()
 
+    # الرد على المنشن الفاضي
     if not content:
-        await message.reply("نعم يا عسل؟ 😂")
+        answer = "عايز إيه يا هباب؟ قول اللي عندك بسرعة بدل المنشنات دي."
+        await message.reply(ensure_min_words(answer))
         return
 
+    # الرد على النقطة
+    if content in [".", "。"]:
+        answer = "بتميز نفسك بي نقطة؟ ولا مستني الناس تحتفل بإنجازك العظيم؟"
+        await message.reply(ensure_min_words(answer))
+        return
+
+    # الرد على هلا
+    if content.lower() in ["هلا", "هلاا", "هلا والله"]:
+        answer = "بهلا يا هلا، نورت الشات، قول اللي عندك بسرعة ومن غير مقدمات."
+        await message.reply(ensure_min_words(answer))
+        return
+
+    # إرسال الرد
     async with message.channel.typing():
+        answer = await ask_sultana(content)
 
-        reply = await get_reply(
-            user_id=f"{message.guild.id if message.guild else 'DM'}_{message.author.id}",
-            username=message.author.display_name,
-            message=content,
-            channel_name=getattr(message.channel, "name", "خاص")
-        )
-
-        # تقسيم الرد لو أطول من حد ديسكورد
-        for i in range(0, len(reply), 1900):
-            await message.reply(
-                reply[i:i + 1900],
-                mention_author=False
-            )
+    await message.reply(answer[:1900])
 
 
 bot.run(DISCORD_TOKEN)
