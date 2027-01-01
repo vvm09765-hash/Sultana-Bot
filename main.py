@@ -21,8 +21,8 @@ if not DISCORD_TOKEN or not GEMINI_API_KEY:
 ai = genai.Client(api_key=GEMINI_API_KEY)
 
 intents = discord.Intents.default()
-intents.message_content = False
-intents.members = False
+intents.message_content = True
+intents.members = True
 
 bot = discord.Client(
     intents=intents,
