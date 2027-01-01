@@ -267,4 +267,9 @@ async def on_message(message):
                 pass
 
 
-bot.run(DISCORD_TOKEN)
+try:
+    bot.run(DISCORD_TOKEN)
+except discord.PrivilegedIntentsRequired:
+    raise RuntimeError(
+        "مطلوب تفعيل Message Content و Server Members Intents للتطبيق المرتبط بـ DISCORD_TOKEN في Discord Developer Portal."
+    )
