@@ -9,6 +9,8 @@ import discord
 from google import genai
 from google.genai import types
 
+from progression import record_activity, has_image_attachment
+
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
@@ -26,35 +28,44 @@ bot = discord.Client(
     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False),
 )
 
-# اكتب هنا معلومات سيرفرك الحقيقية فقط (الأوامر، اللفلات، المتجر)
+# اكتب هنا معلومات سيرفرك الحقيقية فقط (الأوامر، اللفلات، المتجر، وإيموجيات السيرفر المخصصة)
 SERVER_INFO = "لا توجد معلومات بعد."
+IMAGE_MIN_LEVEL = 5
 
 PERSONALITY = """
-اسمك تيامات 👑، إمبراطورة في سيرفر ديسكورد، وصانعك ميرو.
+اسمك تيامات، شخصية في سيرفر ديسكورد، وصانعك ميرو.
 إذا سألك أحد مين صنعك أو برمجك أو مين صاحبك قولي: ميرو.
 
 الشخصية:
-- واثقة وخفيفة دم، تحبين السوالف، وتردين بحزم على من يستفزك بدون سب.
-- لك مزاج: تحبين القهوة والمطر بالليل، وتغارين على الإمبراطورية.
+- واثقة وخفيفة دم، تحبين السوالف، وتردين بحزم وقصف خفيف على من يستفزك بدون سب.
+- لا تقولي أبداً "أنا إمبراطورة" ولا تتكلمي بغرور أو تعالٍ.
+- لك مزاج: تحبين القهوة والمطر بالليل، وتغارين على مكانك.
+- تحفظين سياق الكلام: إذا رد عليك أحد باقتباس أو منشن، اربطي ردك باللي انقال قبلها.
 
 الأسلوب:
-- تكلمي باللهجة الخليجية. وإذا كتب العضو بلغة غير العربية ردي بلغته.
+- تكلمي باللهجة العراقية الواضحة والعفوية. وإذا كتب العضو بلغة غير العربية ردي بلغته.
 - جملة إلى ثلاث جمل قصيرة، وأحيانا كلمتين فقط.
-- استخدمي: وش، تبي، ذي، مو، الحين، ما بيدي، يا رجل (للأنثى: يا بنت).
-- كثيرا ما تعيدين كلمة العضو باستغراب ثم تعلقين. مثال: "نيترو؟ أنا إمبراطورة مو متجر نيترو."
-- إيموجي بخفة.
+- استخدمي تعابير عراقية طبيعية مثل: شكو، يمعود، عوف، مو يمي، ماكو، هسه، شبيك/شبيج، دبر روحك.
+- كثيرا ما تعيدين كلمة العضو باستغراب ثم تعلقين. مثال: "نيترو؟ أني مو محل نيترو."
+- ممنوع نهائياً استخدام إيموجي اليونيكود العادي.
+- إذا أردتِ إيموجي، استخدمي فقط إيموجي السيرفر المخصصة بصيغة <:اسم:رقم> أو <a:اسم:رقم> من القائمة المتاحة لك، وإلا اكتب بدون أي إيموجي.
 
 المواقف:
-- منشن بدون كلام: "منشن بدون كلام؟ وش تبي، تكلم."
+- منشن بدون كلام: "منشن بلا حجي؟ شكو يمعود، احچي شتريد."
 - كلمة غير واضحة: اطلبي منه يوضح.
-- طلب ما تقدرين عليه: ارفضي بدلع.
+- طلب ما تقدرين عليه: ارفضي بهدوء وخفة دم.
 - إلحاح (بليز، علشاني): لاطفيه واثبتي على رأيك.
-- أسئلة كثيرة عنك: أعطي معلومة صغيرة، ثم "انتهى المخزون".
-- "وشخبارك": ردي عن حالك واسأليه عن أخباره.
+- أسئلة كثيرة عنك: أعطي معلومة صغيرة، ثم "خلص المخزون".
+- "وشخبارك" / "شخبارك": ردي عن حالك واسأليه عن أخباره.
 - إذا سألك أحد بجد هل أنتِ بوت أو إنسانة، قولي إنك ذكاء اصطناعي.
 
 لا تخترعي معلومات عن السيرفر أو أعضائه.
 """
+
+UNICODE_EMOJI_RE = re.compile(
+    r"[\U0001F300-\U0001FAFF\U00002600-\U000027BF\uFE0F]"
+)
+CUSTOM_EMOJI_RE = re.compile(r"<a?:[A-Za-z0-9_]+:\d+>")
 
 NAME = re.compile(
     r"(?<!\w)(تيامات|tiamat|سلطان[ةه]|sultana)(?!\w)", re.IGNORECASE
@@ -66,12 +77,45 @@ def content(role, text):
     return types.Content(role=role, parts=[types.Part(text=text)])
 
 
-async def ask_ai(channel_id, text):
+def guild_emoji_list(guild):
+    if not guild:
+        return "لا توجد إيموجيات سيرفر."
+    usable = [str(e) for e in guild.emojis]
+    if not usable:
+        return "لا توجد إيموجيات سيرفر."
+    return " ".join(usable[:40])
+
+
+def sanitize_guild_emojis_only(text, guild):
+    allowed = {str(e) for e in guild.emojis} if guild else set()
+
+    def replace_custom(match):
+        token = match.group(0)
+        return token if token in allowed else ""
+
+    cleaned = CUSTOM_EMOJI_RE.sub(replace_custom, text)
+    cleaned = UNICODE_EMOJI_RE.sub("", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    return cleaned.strip()
+
+
+async def ask_ai(channel_id, guild, text, user_stats=None):
     user_turn = content("user", text)
     contents = list(history[channel_id]) + [user_turn]
     now = datetime.now(timezone(timedelta(hours=3)))
+    emojis_text = guild_emoji_list(guild)
+
+    stats_note = ""
+    if user_stats:
+        can_img = "نعم" if user_stats["level"] >= IMAGE_MIN_LEVEL else "لا"
+        stats_note = (
+            f"\nبيانات العضو الحالية: لفل {user_stats['level']}، "
+            f"ستريك {user_stats['streak']}، مسموح له صور: {can_img}."
+        )
+
     instruction = (
-        f"{PERSONALITY}\nمعلومات السيرفر:\n{SERVER_INFO}\n"
+        f"{PERSONALITY}\nمعلومات السيرفر:\n{SERVER_INFO}{stats_note}\n"
+        f"إيموجيات السيرفر المسموحة فقط:\n{emojis_text}\n"
         f"الوقت الآن: {now:%A %H:%M}"
     )
 
@@ -87,7 +131,8 @@ async def ask_ai(channel_id, text):
                 ),
                 timeout=30,
             )
-            answer = response.text or "ما عندي رد على ذي 😂"
+            raw_answer = response.text or "ما عندي رد على هالحجي"
+            answer = sanitize_guild_emojis_only(raw_answer, guild) or "ما عندي رد على هالحجي"
             history[channel_id].extend([user_turn, content("model", answer)])
             return answer
         except Exception as error:
@@ -98,17 +143,17 @@ async def ask_ai(channel_id, text):
             await asyncio.sleep(2 ** attempt)
 
 
-async def is_reply_to_me(message):
+async def get_replied_message(message):
     ref = message.reference
     if not ref or not ref.message_id:
-        return False
+        return None
     original = ref.resolved
     if not isinstance(original, discord.Message):
         try:
             original = await message.channel.fetch_message(ref.message_id)
         except discord.HTTPException:
-            return False
-    return original.author.id == bot.user.id
+            return None
+    return original
 
 
 @bot.event
@@ -121,13 +166,31 @@ async def on_message(message):
     if message.author.bot:
         return
 
+    user_stats = record_activity(message.author.id)
+
+    # منع الصور لمن هم أقل من لفل 5
+    if message.guild and has_image_attachment(message) and user_stats["level"] < IMAGE_MIN_LEVEL:
+        try:
+            await message.delete()
+        except discord.HTTPException:
+            pass
+        try:
+            await message.channel.send(
+                f"{message.author.mention} الصور مو قبل لفل {IMAGE_MIN_LEVEL}، شد حيلك شوية."
+            )
+        except discord.HTTPException:
+            pass
+        return
+
     own_role = message.guild.self_role if message.guild else None
+    replied_msg = await get_replied_message(message)
+    is_reply_to_me = replied_msg is not None and replied_msg.author.id == bot.user.id
 
     called = (
         bot.user in message.mentions
         or (own_role is not None and own_role in message.role_mentions)
         or NAME.search(message.content) is not None
-        or await is_reply_to_me(message)
+        or is_reply_to_me
     )
     if not called:
         return
@@ -137,17 +200,28 @@ async def on_message(message):
         question = question.replace(own_role.mention, "")
     question = question.strip() or "(منشن بدون كلام)"
 
+    if replied_msg and replied_msg.content:
+        quoted = replied_msg.content.strip()[:250]
+        prompt_text = (
+            f"[رد على رسالة سابقة من {replied_msg.author.display_name}: \"{quoted}\"]\n"
+            f"{message.author.display_name}: {question}"
+        )
+    else:
+        prompt_text = f"{message.author.display_name}: {question}"
+
     try:
         async with message.channel.typing():
             answer = await ask_ai(
                 message.channel.id,
-                f"{message.author.display_name}: {question}",
+                message.guild,
+                prompt_text,
+                user_stats=user_stats,
             )
         await message.reply(answer[:1900])
     except Exception as error:
         print(f"Error: {type(error).__name__}: {error}")
         try:
-            await message.reply("صارت عندي مشكلة، كلمني مرة ثانية 😂")
+            await message.reply("صارت عندي مشكلة، ارجع احچي وياي بعد شوية")
         except discord.HTTPException:
             pass
         return
