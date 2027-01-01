@@ -11,9 +11,9 @@ from google.genai import types
 
 from progression import record_activity, has_image_attachment
 
-DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+DISCORD_TOKEN = (os.getenv("DISCORD_TOKEN") or "").strip()
+GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip()
+MODEL = (os.getenv("GEMINI_MODEL") or "gemini-2.5-flash").strip()
 
 if not DISCORD_TOKEN or not GEMINI_API_KEY:
     raise RuntimeError("مفاتيح التشغيل ناقصة!")
@@ -271,5 +271,5 @@ try:
     bot.run(DISCORD_TOKEN)
 except discord.PrivilegedIntentsRequired:
     raise RuntimeError(
-        "مطلوب تفعيل Message Content و Server Members Intents للتطبيق المرتبط بـ DISCORD_TOKEN في Discord Developer Portal."
+        "ديسكورد رفض النوايا المميزة رغم إيقافها في الكود؛ راجع إعدادات البوت أو أنشئ تطبيقاً جديداً."
     )
