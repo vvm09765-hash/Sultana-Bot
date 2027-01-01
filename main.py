@@ -21,7 +21,8 @@ if not DISCORD_TOKEN or not GEMINI_API_KEY:
 ai = genai.Client(api_key=GEMINI_API_KEY)
 
 intents = discord.Intents.default()
-intents.message_content = True
+intents.message_content = False
+intents.members = False
 
 bot = discord.Client(
     intents=intents,
@@ -169,3 +170,101 @@ async def get_replied_message(message):
         return None
     original = ref.resolved
     if not isinstance(original, discord.Message):
+        try:
+            original = await message.channel.fetch_message(ref.message_id)
+        except discord.HTTPException:
+            return None
+    return original
+
+
+@bot.event
+async def on_ready():
+    print(f"تيامات اشتغلت: {bot.user}")
+
+
+@bot.event
+async def on_message(message):
+    if message.author.bot:
+        return
+
+    has_img = has_image_attachment(message)
+    user_stats = record_activity(
+        message.author.id,
+        xp_gain=15,
+        has_image=has_img,
+    )
+
+    if message.guild and has_img and user_stats["level"] < IMAGE_MIN_LEVEL:
+        try:
+            await message.delete()
+        except discord.HTTPException:
+            pass
+        try:
+            await message.channel.send(
+                f"{message.author.mention} الصور مو قبل لفل {IMAGE_MIN_LEVEL}، شد حيلك شوية."
+            )
+        except discord.HTTPException:
+            pass
+        return
+
+    if isinstance(message.author, discord.Member):
+        await sync_streak_nickname(
+            member=message.author,
+            streak=user_stats["streak"],
+            streak_changed=bool(user_stats.get("streak_changed", False)),
+        )
+
+    own_role = message.guild.self_role if message.guild else None
+    replied_msg = await get_replied_message(message)
+    is_reply_to_me = replied_msg is not None and replied_msg.author.id == bot.user.id
+
+    called = (
+        bot.user in message.mentions
+        or (own_role is not None and own_role in message.role_mentions)
+        or NAME.search(message.content) is not None
+        or is_reply_to_me
+    )
+    if not called:
+        return
+
+    question = re.sub(rf"<@!?{bot.user.id}>", "", message.content)
+    if own_role:
+        question = question.replace(own_role.mention, "")
+    question = question.strip() or "(منشن بدون كلام)"
+
+    if replied_msg and replied_msg.content:
+        quoted = replied_msg.content.strip()[:250]
+        prompt_text = (
+            f"[رد على رسالة سابقة من {replied_msg.author.display_name}: \"{quoted}\"]\n"
+            f"{message.author.display_name}: {question}"
+        )
+    else:
+        prompt_text = f"{message.author.display_name}: {question}"
+
+    try:
+        async with message.channel.typing():
+            answer = await ask_ai(
+                message.channel.id,
+                message.guild,
+                prompt_text,
+                user_stats=user_stats,
+            )
+        await message.reply(answer[:1900])
+    except Exception as error:
+        print(f"Error: {type(error).__name__}: {error}")
+        try:
+            await message.reply("صارت عندي مشكلة، ارجع احچي وياي بعد شوية")
+        except discord.HTTPException:
+            pass
+        return
+
+    if message.guild and random.random() < 0.25:
+        stickers = [s for s in message.guild.stickers if s.available]
+        if stickers:
+            try:
+                await message.channel.send(stickers=[random.choice(stickers)])
+            except discord.HTTPException:
+                pass
+
+
+bot.run(DISCORD_TOKEN)
