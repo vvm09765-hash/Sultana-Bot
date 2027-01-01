@@ -1,2 +1,2 @@
-discord.py>=2.4,<3
-google-genai>=1.60,<3
+discord.py
+google-genai
