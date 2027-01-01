@@ -13,10 +13,12 @@ from progression import record_activity, has_image_attachment
 
 DISCORD_TOKEN = (os.getenv("DISCORD_TOKEN") or "").strip()
 GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip()
-MODEL = (os.getenv("GEMINI_MODEL") or "gemini-2.5-flash").strip()
+MODEL = (os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
 
 if not DISCORD_TOKEN or not GEMINI_API_KEY:
     raise RuntimeError("مفاتيح التشغيل ناقصة!")
+
+print(f"Using Gemini model: {MODEL}")
 
 ai = genai.Client(api_key=GEMINI_API_KEY)
 
