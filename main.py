@@ -13,7 +13,7 @@ from progression import record_activity, has_image_attachment
 
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
 if not DISCORD_TOKEN or not GEMINI_API_KEY:
     raise RuntimeError("مفاتيح التشغيل ناقصة!")
@@ -22,14 +22,13 @@ ai = genai.Client(api_key=GEMINI_API_KEY)
 
 intents = discord.Intents.default()
 intents.message_content = True
-intents.members = True  # مطلوب حتى يكدر البوت يعدل ألقاب الأعضاء
+intents.members = True
 
 bot = discord.Client(
     intents=intents,
     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False),
 )
 
-# اكتب هنا معلومات سيرفرك الحقيقية فقط (الأوامر، اللفلات، المتجر، وإيموجيات السيرفر المخصصة)
 SERVER_INFO = "لا توجد معلومات بعد."
 IMAGE_MIN_LEVEL = 5
 
@@ -129,9 +128,10 @@ async def ask_ai(channel_id, guild, text, user_stats=None):
     stats_note = ""
     if user_stats:
         can_img = "نعم" if user_stats["level"] >= IMAGE_MIN_LEVEL else "لا"
+        level_note = " (توه صعد لفل)" if user_stats.get("leveled_up") else ""
         stats_note = (
-            f"\nبيانات العضو الحالية: لفل {user_stats['level']}، "
-            f"ستريك {user_stats['streak']}، مسموح له صور: {can_img}."
+            f"\nبيانات العضو الحالية: لفل {user_stats['level']}{level_note}، "
+            f"XP {user_stats['xp']}، ستريك {user_stats['streak']}، مسموح له صور: {can_img}."
         )
 
     instruction = (
@@ -188,9 +188,12 @@ async def on_message(message):
         return
 
     has_img = has_image_attachment(message)
-    user_stats = record_activity(str(message.author.id), has_image=has_img)
+    user_stats = record_activity(
+        message.author.id,
+        xp_gain=15,
+        has_image=has_img,
+    )
 
-    # منع الصور لمن هم أقل من لفل 5
     if message.guild and has_img and user_stats["level"] < IMAGE_MIN_LEVEL:
         try:
             await message.delete()
@@ -204,7 +207,6 @@ async def on_message(message):
             pass
         return
 
-    # تحديث اللقب بالستريك فقط إذا تغير الستريك
     if isinstance(message.author, discord.Member):
         await sync_streak_nickname(
             member=message.author,
@@ -256,7 +258,6 @@ async def on_message(message):
             pass
         return
 
-    # ملصق عشوائي من ملصقات السيرفر
     if message.guild and random.random() < 0.25:
         stickers = [s for s in message.guild.stickers if s.available]
         if stickers:
