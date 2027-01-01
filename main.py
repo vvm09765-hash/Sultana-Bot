@@ -22,6 +22,7 @@ ai = genai.Client(api_key=GEMINI_API_KEY)
 
 intents = discord.Intents.default()
 intents.message_content = True
+intents.members = True  # مطلوب حتى يكدر البوت يعدل ألقاب الأعضاء
 
 bot = discord.Client(
     intents=intents,
@@ -66,6 +67,7 @@ UNICODE_EMOJI_RE = re.compile(
     r"[\U0001F300-\U0001FAFF\U00002600-\U000027BF\uFE0F]"
 )
 CUSTOM_EMOJI_RE = re.compile(r"<a?:[A-Za-z0-9_]+:\d+>")
+STREAK_SUFFIX_RE = re.compile(r"\s*🔥\d+$")
 
 NAME = re.compile(
     r"(?<!\w)(تيامات|tiamat|سلطان[ةه]|sultana)(?!\w)", re.IGNORECASE
@@ -97,6 +99,25 @@ def sanitize_guild_emojis_only(text, guild):
     cleaned = UNICODE_EMOJI_RE.sub("", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     return cleaned.strip()
+
+
+async def sync_streak_nickname(member: discord.Member, streak: int, streak_changed: bool):
+    if not streak_changed:
+        return
+
+    me = member.guild.me if member.guild else None
+    if me is None or member.top_role >= me.top_role:
+        return
+
+    base_name = member.nick or member.name
+    clean_name = STREAK_SUFFIX_RE.sub("", base_name).strip() or member.name
+    new_nick = f"{clean_name} 🔥{streak}"[:32]
+
+    if new_nick != member.nick:
+        try:
+            await member.edit(nick=new_nick, reason="Sync daily streak")
+        except (discord.Forbidden, discord.HTTPException):
+            pass
 
 
 async def ask_ai(channel_id, guild, text, user_stats=None):
@@ -166,10 +187,11 @@ async def on_message(message):
     if message.author.bot:
         return
 
-    user_stats = record_activity(message.author.id)
+    has_img = has_image_attachment(message)
+    user_stats = record_activity(str(message.author.id), has_image=has_img)
 
     # منع الصور لمن هم أقل من لفل 5
-    if message.guild and has_image_attachment(message) and user_stats["level"] < IMAGE_MIN_LEVEL:
+    if message.guild and has_img and user_stats["level"] < IMAGE_MIN_LEVEL:
         try:
             await message.delete()
         except discord.HTTPException:
@@ -181,6 +203,14 @@ async def on_message(message):
         except discord.HTTPException:
             pass
         return
+
+    # تحديث اللقب بالستريك فقط إذا تغير الستريك
+    if isinstance(message.author, discord.Member):
+        await sync_streak_nickname(
+            member=message.author,
+            streak=user_stats["streak"],
+            streak_changed=bool(user_stats.get("streak_changed", False)),
+        )
 
     own_role = message.guild.self_role if message.guild else None
     replied_msg = await get_replied_message(message)
