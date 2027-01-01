@@ -39,12 +39,30 @@ PERSONALITY = """
 """
 
 async def ask_ai(question):
-    response = await asyncio.to_thread(
-        ai.models.generate_content,
-        model="gemini-3.5-flash-lite",
-        contents=PERSONALITY + "\nرسالة العضو: " + question
-    )
-    return response.text or "مش لاقية كلام أقوله 😂"
+    for attempt in range(3):
+        try:
+            response = await asyncio.to_thread(
+                ai.models.generate_content,
+                model="gemini-3.5-flash-lite",
+                contents=PERSONALITY + "\nرسالة العضو: " + question
+            )
+
+            return response.text or "مش لاقية كلام أقوله 😂"
+
+        except Exception as error:
+            print(f"Gemini Error (attempt {attempt + 1}): {error}")
+
+            error_text = str(error)
+
+            if attempt == 2:
+                raise
+
+            if any(code in error_text for code in ["503", "429", "500", "502", "504"]):
+                await asyncio.sleep(2 ** (attempt + 1))
+            else:
+                raise
+
+    return "مش قادرة أرد دلوقتي 😂"
 
 @bot.event
 async def on_ready():
@@ -70,7 +88,10 @@ async def on_message(message):
     async with message.channel.typing():
         try:
             answer = await ask_ai(question)
-            await message.reply(answer[:1900])
+
+            for i in range(0, len(answer), 1900):
+                chunk = answer[i:i + 1900]
+                await message.reply(chunk)
 
             if message.guild and random.random() < 0.25:
                 stickers = [
@@ -80,17 +101,19 @@ async def on_message(message):
 
                 if stickers:
                     sticker = random.choice(stickers)
+
                     try:
                         await message.channel.send(
                             stickers=[sticker]
                         )
-                    except discord.HTTPException:
-                        pass
+                    except discord.HTTPException as error:
+                        print("Sticker Error:", error)
 
         except Exception as error:
-            print("Error:", error)
+            print("Final Error:", error)
+
             await message.reply(
-                "حصلت مشكلة عندي، جرب تكلمني تاني 😂"
+                "استنى عليا شوية، السيرفر عندي مضغوط 😂👑"
             )
 
 bot.run(DISCORD_TOKEN)
