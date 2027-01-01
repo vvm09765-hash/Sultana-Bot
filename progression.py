@@ -30,6 +30,8 @@ def record_activity(user_id: int, xp_gain: int = 15):
     yesterday = (datetime.now(TZ) - timedelta(days=1)).strftime("%Y-%m-%d")
 
     user = data.get(key, {"xp": 0, "level": 1, "streak": 0, "last_day": None})
+    old_streak = user["streak"]
+    streak_changed = False
 
     if user["last_day"] != today:
         if user["last_day"] == yesterday:
@@ -37,6 +39,7 @@ def record_activity(user_id: int, xp_gain: int = 15):
         else:
             user["streak"] = 1
         user["last_day"] = today
+        streak_changed = user["streak"] != old_streak or old_streak == 0
 
     user["xp"] += xp_gain
     while user["xp"] >= xp_for_level(user["level"]):
@@ -45,7 +48,10 @@ def record_activity(user_id: int, xp_gain: int = 15):
 
     data[key] = user
     save_data(data)
-    return user
+
+    result = dict(user)
+    result["streak_changed"] = streak_changed
+    return result
 
 
 def has_image_attachment(message) -> bool:
