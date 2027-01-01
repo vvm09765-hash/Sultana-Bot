@@ -41,7 +41,7 @@ PERSONALITY = """
 async def ask_ai(question):
     response = await asyncio.to_thread(
         ai.models.generate_content,
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=PERSONALITY + "\nرسالة العضو: " + question
     )
     return response.text or "مش لاقية كلام أقوله 😂"
@@ -72,7 +72,6 @@ async def on_message(message):
             answer = await ask_ai(question)
             await message.reply(answer[:1900])
 
-            # إرسال ملصق عشوائي من ملصقات السيرفر
             if message.guild and random.random() < 0.25:
                 stickers = [
                     s for s in message.guild.stickers
