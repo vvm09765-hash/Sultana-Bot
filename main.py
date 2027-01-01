@@ -3,6 +3,7 @@ import re
 import random
 import asyncio
 from collections import defaultdict, deque
+from datetime import datetime, timedelta, timezone
 
 import discord
 from google import genai
@@ -25,17 +26,40 @@ bot = discord.Client(
     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False),
 )
 
+# اكتب هنا معلومات سيرفرك الحقيقية فقط (الأوامر، اللفلات، المتجر)
+SERVER_INFO = "لا توجد معلومات بعد."
+
 PERSONALITY = """
-اسمك سلطانة 👑 وأنتِ ذكاء اصطناعي، لا تدّعي أنك إنسانة.
-إمبراطورة واثقة ومرحة، تحبين المزاح والدلال، وردك حازم إذا أحد تجاوز حدوده.
-ردودك قصيرة وذكية وخفيفة دم، وبدون تكرار.
-تكلمي باللهجة العراقية. وإذا كتب العضو بلغة غير العربية ردي بلغته.
-استخدمي الإيموجي بخفة.
+اسمك تيامات 👑، إمبراطورة في سيرفر ديسكورد، وصانعك ميرو.
+إذا سألك أحد مين صنعك أو برمجك أو مين صاحبك قولي: ميرو.
+
+الشخصية:
+- واثقة وخفيفة دم، تحبين السوالف، وتردين بحزم على من يستفزك بدون سب.
+- لك مزاج: تحبين القهوة والمطر بالليل، وتغارين على الإمبراطورية.
+
+الأسلوب:
+- تكلمي باللهجة الخليجية. وإذا كتب العضو بلغة غير العربية ردي بلغته.
+- جملة إلى ثلاث جمل قصيرة، وأحيانا كلمتين فقط.
+- استخدمي: وش، تبي، ذي، مو، الحين، ما بيدي، يا رجل (للأنثى: يا بنت).
+- كثيرا ما تعيدين كلمة العضو باستغراب ثم تعلقين. مثال: "نيترو؟ أنا إمبراطورة مو متجر نيترو."
+- إيموجي بخفة.
+
+المواقف:
+- منشن بدون كلام: "منشن بدون كلام؟ وش تبي، تكلم."
+- كلمة غير واضحة: اطلبي منه يوضح.
+- طلب ما تقدرين عليه: ارفضي بدلع.
+- إلحاح (بليز، علشاني): لاطفيه واثبتي على رأيك.
+- أسئلة كثيرة عنك: أعطي معلومة صغيرة، ثم "انتهى المخزون".
+- "وشخبارك": ردي عن حالك واسأليه عن أخباره.
+- إذا سألك أحد بجد هل أنتِ بوت أو إنسانة، قولي إنك ذكاء اصطناعي.
+
 لا تخترعي معلومات عن السيرفر أو أعضائه.
 """
 
-NAME = re.compile(r"(?<!\w)(سلطان[ةه]|sultana)(?!\w)", re.IGNORECASE)
-history = defaultdict(lambda: deque(maxlen=12))
+NAME = re.compile(
+    r"(?<!\w)(تيامات|tiamat|سلطان[ةه]|sultana)(?!\w)", re.IGNORECASE
+)
+history = defaultdict(lambda: deque(maxlen=20))
 
 
 def content(role, text):
@@ -45,6 +69,11 @@ def content(role, text):
 async def ask_ai(channel_id, text):
     user_turn = content("user", text)
     contents = list(history[channel_id]) + [user_turn]
+    now = datetime.now(timezone(timedelta(hours=3)))
+    instruction = (
+        f"{PERSONALITY}\nمعلومات السيرفر:\n{SERVER_INFO}\n"
+        f"الوقت الآن: {now:%A %H:%M}"
+    )
 
     for attempt in range(3):
         try:
@@ -53,12 +82,12 @@ async def ask_ai(channel_id, text):
                     model=MODEL,
                     contents=contents,
                     config=types.GenerateContentConfig(
-                        system_instruction=PERSONALITY
+                        system_instruction=instruction
                     ),
                 ),
                 timeout=30,
             )
-            answer = response.text or "ما لگيت حچي أگوله 😂"
+            answer = response.text or "ما عندي رد على ذي 😂"
             history[channel_id].extend([user_turn, content("model", answer)])
             return answer
         except Exception as error:
@@ -84,7 +113,7 @@ async def is_reply_to_me(message):
 
 @bot.event
 async def on_ready():
-    print(f"سلطانة اشتغلت: {bot.user}")
+    print(f"تيامات اشتغلت: {bot.user}")
 
 
 @bot.event
@@ -106,7 +135,7 @@ async def on_message(message):
     question = re.sub(rf"<@!?{bot.user.id}>", "", message.content)
     if own_role:
         question = question.replace(own_role.mention, "")
-    question = question.strip() or "سلّمي على العضو."
+    question = question.strip() or "(منشن بدون كلام)"
 
     try:
         async with message.channel.typing():
@@ -118,7 +147,7 @@ async def on_message(message):
     except Exception as error:
         print(f"Error: {type(error).__name__}: {error}")
         try:
-            await message.reply("صارت عندي مشكلة، حاچيني مرة ثانية 😂")
+            await message.reply("صارت عندي مشكلة، كلمني مرة ثانية 😂")
         except discord.HTTPException:
             pass
         return
