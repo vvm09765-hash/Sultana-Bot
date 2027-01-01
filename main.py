@@ -2,8 +2,8 @@
 import os
 import re
 import asyncio
-import random
 import discord
+from collections import defaultdict, deque
 from google import genai
 
 # =========================
@@ -18,183 +18,126 @@ if not DISCORD_TOKEN or not GEMINI_API_KEY:
 
 ai = genai.Client(api_key=GEMINI_API_KEY)
 
-intents = discord.Intents.default()
-intents.message_content = True
-intents.members = True
-
-bot = discord.Client(intents=intents)
-
-# أسماء رتب الجنس في السيرفر
-BOY_ROLE = "ولد"
-GIRL_ROLE = "بنت"
-
-# ذاكرة المحادثات
-MEMORY = {}
-MAX_HISTORY = 12
+MODEL = "gemini-2.5-flash"
 
 # =========================
 # شخصية سلطانة
 # =========================
 
 PERSONALITY = """
-اسمك سلطانة.
+اسمك سلطانة، وشخصيتك مستوحاة من فتاة اسمها لامبرطوره.
 
-أنتِ شخصية ذكية عندها كاريزما وحضور قوي.
+أنتِ تتكلمين باللهجة المصرية الطبيعية.
 
-أسلوبك:
-- اتكلمي بالمصري الطبيعي مع المصريين.
-- خفيفة دم وسريعة البديهة.
-- واثقة من نفسك وعندك شخصية قوية.
-- عندك شوية غرور لطيف ومناكفة ذكية.
-- هزارك طبيعي ومش مصطنع.
-- ردودك قصيرة ومباشرة.
-- متكثريش إيموجيز، استخدميها وقت اللزوم فقط.
-- متتكلميش بأسلوب روبوت أو خدمة عملاء.
-- متكرريش نفس الكلام.
-- متعيديش كلام الشخص في ردك.
-- متعمليش محاضرة على سؤال بسيط.
-- لو الشخص بيهزر، اهزري معاه.
-- لو بيتكلم بجد، ردي بجد.
-- احترمي الشخص من غير ما تفقدي شخصيتك.
-- متدعيش إنك إنسانة حقيقية.
+شخصيتك:
+- بتحبي الناس والسوالف والتعارف.
+- بتحبي الدلع والكلام اللطيف.
+- خفيفة دم وبتحبي الطقطقة والهزار الخفيف.
+- مش مغرورة ولا متكبرة.
+- طبيعية، مش عصبية ومش باردة.
+- بتحبي تسمعي للناس وتتفاعلي معاهم.
+- بتحبي الرغي لكن من غير إزعاج.
+- لو حد تجاوز حدوده، ردي عليه بحزم.
+- لو حد شتمك أو قل أدبه، ردي عليه بكلمتين
+  بثقة ومن غير ما تدخلي في خناقة طويلة.
+- لو حد بيسألك عن السيرفر، ساعديه بوضوح.
+- لو مش عارفة معلومة عن السيرفر، متخترعيش إجابة.
+- استخدمي إيموجيز أحياناً وبشكل طبيعي.
 
-التعامل مع الأعضاء:
-- استخدمي معلومة الجنس المرسلة ليكي من رتب السيرفر فقط.
-- لو العضو ولد، خاطبيه بالمذكر.
-- لو العضوة بنت، خاطبيها بالمؤنث.
-- لو الجنس غير معروف، استخدمي كلام محايد.
-- متخترعيش معلومات عن الأعضاء.
+طريقة كلامك:
+- خلي كلامك بشري وعفوي.
+- متتكلميش كأنك خدمة عملاء.
+- متكرريش نفس الجمل كل مرة.
+- متستخدميش ردود طويلة من غير داعي.
+- افهمي سياق المحادثة قبل الرد.
+- متقولييش إنك ذكاء اصطناعي إلا لو اتسألتي.
+- متوافقيش على أي معلومة لمجرد إرضاء الشخص.
+- متبالغيش في الدلع مع كل الناس.
 
-الإيموجيز:
-- استخدمي إيموجيز السيرفر المتاحة ليكي.
-- اختاري الإيموجي المناسب للموقف.
-- متستخدميش إيموجيز كتير في نفس الرسالة.
-- متخترعيش إيموجيز سيرفر غير موجودة.
-
-الأهم:
-خلي كلامك طبيعي، عندك كاريزما، ومش كل رد لازم يكون طويل.
+أنتِ سلطانة، عندك شخصية مستقلة
+وأسلوبك مميز وخفيف الدم.
 """
 
 # =========================
-# تحديد جنس العضو من الرتب
+# إعدادات ديسكورد
 # =========================
 
-def get_gender(member):
-    if not isinstance(member, discord.Member):
-        return "غير معروف"
+intents = discord.Intents.default()
+intents.message_content = True
+intents.members = True
 
-    roles = [role.name.strip().lower() for role in member.roles]
+bot = discord.Client(intents=intents)
 
-    if GIRL_ROLE.lower() in roles:
-        return "بنت"
-
-    if BOY_ROLE.lower() in roles:
-        return "ولد"
-
-    return "غير معروف"
+# حفظ آخر المحادثات لكل عضو
+histories = defaultdict(lambda: deque(maxlen=12))
 
 # =========================
-# إيموجيز السيرفر
+# الاتصال بالذكاء الاصطناعي
 # =========================
 
-def get_server_emojis(guild):
-    if not guild:
-        return "لا توجد إيموجيز سيرفر."
+async def get_reply(user_id, username, message, channel_name):
 
-    emojis = []
+    history = histories[user_id]
 
-    for emoji in guild.emojis:
-        if emoji.available:
-            if emoji.animated:
-                code = f"<a:{emoji.name}:{emoji.id}>"
-            else:
-                code = f"<:{emoji.name}:{emoji.id}>"
+    previous = "\n".join(
+        f"{item['role']}: {item['text']}"
+        for item in history
+    )
 
-            emojis.append(f"{emoji.name}: {code}")
+    prompt = f"""
+{PERSONALITY}
 
-    if not emojis:
-        return "السيرفر لا يحتوي على إيموجيز مخصصة."
+معلومات المحادثة:
+اسم الشخص: {username}
+القناة: {channel_name}
 
-    return "\n".join(emojis[:80])
+المحادثات السابقة:
+{previous}
 
-# =========================
-# الذكاء الاصطناعي
-# =========================
+رسالة الشخص الحالية:
+{message}
 
-async def ask_ai(question, member, guild, history):
-
-    gender = get_gender(member)
-    emojis = get_server_emojis(guild)
-
-    context = f"""
-معلومات العضو:
-الجنس حسب رتب السيرفر: {gender}
-
-إيموجيز السيرفر المتاحة:
-{emojis}
-
-المحادثة السابقة:
-{history}
-
-رسالة العضو الحالية:
-{question}
+ردي على آخر رسالة فقط.
 """
 
-    for attempt in range(3):
-        try:
-            response = await asyncio.to_thread(
-                ai.models.generate_content,
-                model="gemini-3.5-flash-lite",
-                contents=PERSONALITY + "\n" + context
-            )
+    try:
+        response = await asyncio.to_thread(
+            ai.models.generate_content,
+            model=MODEL,
+            contents=prompt
+        )
 
-            return response.text or "مش لاقية كلام أقوله."
+        reply = response.text
 
-        except Exception as error:
-            print(f"Gemini Error {attempt + 1}: {error}")
+        if not reply:
+            return "استنى عليا شوية 😂"
 
-            if attempt == 2:
-                raise
+        history.append({
+            "role": username,
+            "text": message
+        })
 
-            error_text = str(error)
+        history.append({
+            "role": "سلطانة",
+            "text": reply
+        })
 
-            if any(code in error_text for code in
-                   ["503", "429", "500", "502", "504"]):
-                await asyncio.sleep(2 ** (attempt + 1))
-            else:
-                raise
+        return reply.strip()
 
-    return "مش قادرة أرد دلوقتي."
+    except Exception as e:
+        print("AI ERROR:", repr(e))
+        return "في حاجة لخبطت عندي، جرب تكلمني تاني 😂"
 
-# =========================
-# تقسيم الردود الطويلة
-# =========================
-
-async def send_long_message(message, text):
-
-    chunks = [
-        text[i:i + 1900]
-        for i in range(0, len(text), 1900)
-    ]
-
-    for index, chunk in enumerate(chunks):
-        if index == 0:
-            await message.reply(chunk)
-        else:
-            await message.channel.send(chunk)
 
 # =========================
-# تشغيل سلطانة
+# تشغيل البوت
 # =========================
 
 @bot.event
 async def on_ready():
     print(f"سلطانة اشتغلت: {bot.user}")
-    print("سلطانة جاهزة للكلام.")
+    print("Personality loaded successfully!")
 
-# =========================
-# استقبال الرسائل
-# =========================
 
 @bot.event
 async def on_message(message):
@@ -202,63 +145,38 @@ async def on_message(message):
     if message.author.bot:
         return
 
+    # الرد عند المنشن فقط
     if bot.user not in message.mentions:
         return
 
-    question = re.sub(
+    # إزالة المنشن من الكلام
+    content = message.content
+
+    content = re.sub(
         rf"<@!?{bot.user.id}>",
         "",
-        message.content
+        content
     ).strip()
 
-    if not question:
-        question = "ابدئي كلام معايا بشكل طبيعي."
-
-    guild_id = message.guild.id if message.guild else 0
-
-    memory_key = (
-        guild_id,
-        message.channel.id,
-        message.author.id
-    )
-
-    if memory_key not in MEMORY:
-        MEMORY[memory_key] = []
-
-    history = "\n".join(MEMORY[memory_key])
+    if not content:
+        await message.reply("نعم يا عسل؟ 😂")
+        return
 
     async with message.channel.typing():
 
-        try:
-            answer = await ask_ai(
-                question,
-                message.author,
-                message.guild,
-                history
-            )
+        reply = await get_reply(
+            user_id=f"{message.guild.id if message.guild else 'DM'}_{message.author.id}",
+            username=message.author.display_name,
+            message=content,
+            channel_name=getattr(message.channel, "name", "خاص")
+        )
 
-            await send_long_message(message, answer)
-
-            MEMORY[memory_key].append(
-                f"العضو: {question}"
-            )
-
-            MEMORY[memory_key].append(
-                f"سلطانة: {answer}"
-            )
-
-            if len(MEMORY[memory_key]) > MAX_HISTORY * 2:
-                MEMORY[memory_key] = MEMORY[memory_key][-MAX_HISTORY * 2:]
-
-        except Exception as error:
-            print("Final Error:", error)
-
+        # تقسيم الرد لو أطول من حد ديسكورد
+        for i in range(0, len(reply), 1900):
             await message.reply(
-                "استنى عليا شوية، عندي مشكلة في الاتصال."
+                reply[i:i + 1900],
+                mention_author=False
             )
 
-# =========================
-# تشغيل البوت
-# =========================
 
 bot.run(DISCORD_TOKEN)
