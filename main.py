@@ -1,49 +1,76 @@
-import asyncio
-import logging
 import os
 import re
-from collections import defaultdict, deque
-
+import asyncio
 import discord
 from google import genai
-from google.genai import types
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-log = logging.getLogger("sultana")
+# SETTINGS
+TOKEN = os.getenv("DISCORD_TOKEN")
+API_KEY = os.getenv("GEMINI_API_KEY")
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
-DISCORD_TOKEN = os.getenv("DISCORD_TOKEN") or os.getenv("DISCORD_BOT_TOKEN")
-GEMINI_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
-TIMEOUT = 30
-RETRIES = 3
-FALLBACK = "صار عندي خلل، ارجع حاچيني بعد شوية."
+if not TOKEN or not API_KEY:
+    raise ValueError("راجع DISCORD_TOKEN و GEMINI_API_KEY")
 
-PERSONA = """You are "Sultana" (سلطانة), an empress character in a Discord server.
-- Understand Arabic, English, and Franco-Arabic (Arabic written in Latin letters).
-- If someone writes in English, reply in English. Otherwise reply ONLY in Iraqi Arabic dialect, written in Arabic script.
-- Use few words: one or two short sentences at most.
-- Charismatic, confident, clever and funny; you enjoy joking and being pampered.
-- If someone crosses a line, answer firmly without hurtful insults.
-- Never invent facts about the server or its members. If you don't know, say so."""
+ai = genai.Client(api_key=API_KEY)
+bot = discord.Client(intents=discord.Intents.all())
 
-intents = discord.Intents.default()
-intents.message_content = True
-client = discord.Client(
-    intents=intents,
-    allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False, replied_user=True),
-)
-gemini = None
-history = defaultdict(lambda: deque(maxlen=10))
+SYSTEM = """
+أنت سلطانة، إمبراطورة واثقة وذكية ومرحة وعندها كاريزما.
+
+أسلوبك:
+- تحچين باللهجة العراقية.
+- ردودك قصيرة وذكية ومضحكة، وبدون رغي.
+- تحبين المزاح والدلال، وترّدين بحزم إذا أحد تعدى حدوده.
+- تجاوبين على الأسئلة بدقة.
+- لا تكررين نفس الردود.
+- لا تختلقين معلومات عن السيرفر أو أعضائه.
+
+قواعد:
+- المنشن الفاضي: اسأليه شيريد بطريقتج.
+- كلمة هلا: ردي بهلا.
+- النقطة: اتريقي عليه لأنه دز بس نقطة.
+
+اكتبي الرد فقط، بدون شرح.
+"""
+
+last_replies = []
 
 
-async def is_for_me(message):
-    if client.user in message.mentions:
+async def ask_sultana(message_text):
+    prompt = f"آخر ردودج (لا تكررينها): {last_replies[-5:]}\n\nرسالة العضو: {message_text}"
+
+    for attempt in range(3):
+        try:
+            response = await asyncio.wait_for(
+                ai.aio.models.generate_content(
+                    model=MODEL,
+                    contents=prompt,
+                    config={"system_instruction": SYSTEM},
+                ),
+                timeout=30,
+            )
+            answer = (response.text or "").strip()
+            if not answer:
+                raise RuntimeError("Gemini رجع رد فارغ")
+            last_replies.append(answer)
+            del last_replies[:-5]
+            return answer
+        except Exception as e:
+            print(f"GEMINI ERROR (محاولة {attempt + 1}): {type(e).__name__}: {e}")
+            if attempt == 2:
+                raise
+            await asyncio.sleep(2 * (attempt + 1))
+
+
+async def is_for_sultana(message):
+    if bot.user in message.mentions:
+        return True
+    if re.search(r"(?<!\w)(يا\s*)?سلطان[ةه](?!\w)", message.content):
         return True
     if message.guild and any(
-        r in message.guild.me.roles and not r.is_default() for r in message.role_mentions
+        role in message.guild.me.roles for role in message.role_mentions
     ):
-        return True
-    if re.search(r"(?<!\w)(يا)?(سلطان[ةه]|sultana)(?!\w)", message.content, re.IGNORECASE):
         return True
     ref = message.reference
     if ref and ref.message_id:
@@ -53,61 +80,30 @@ async def is_for_me(message):
                 original = await message.channel.fetch_message(ref.message_id)
             except discord.HTTPException:
                 return False
-        return getattr(original, "author", None) == client.user
+        author = getattr(original, "author", None)
+        return author is not None and author.id == bot.user.id
     return False
 
 
-async def ask_gemini(channel_id, name, text):
-    past = history[channel_id]
-    turn = f"{name}: {text}"
-    contents = [
-        types.Content(role=role, parts=[types.Part(text=t)])
-        for role, t in [*past, ("user", turn)]
-    ]
-    config = types.GenerateContentConfig(
-        system_instruction=PERSONA,
-        max_output_tokens=2048,
-        thinking_config=types.ThinkingConfig(thinking_level="low"),
-    )
-    for attempt in range(1, RETRIES + 1):
-        try:
-            response = await asyncio.wait_for(
-                gemini.aio.models.generate_content(model=MODEL, contents=contents, config=config),
-                TIMEOUT,
-            )
-            answer = (response.text or "").strip()
-            if answer:
-                past.append(("user", turn))
-                past.append(("model", answer))
-                return answer
-            log.warning("Empty Gemini response: %s", response)
-        except Exception as error:
-            log.exception("Gemini error (attempt %s/%s, model %s)", attempt, RETRIES, MODEL)
-            code = getattr(error, "code", None)
-            if code in (400, 401, 403, 404):
-                break
-        if attempt < RETRIES:
-            await asyncio.sleep(2 ** attempt)
-    return FALLBACK
-
-
-@client.event
+@bot.event
 async def on_ready():
-    log.info("Logged in as %s", client.user)
+    print(f"سلطانة اشتغلت: {bot.user} | {MODEL}")
 
 
-@client.event
+@bot.event
 async def on_message(message):
-    if message.author.bot or not await is_for_me(message):
+    if message.author.bot or not await is_for_sultana(message):
         return
-    text = message.clean_content.strip() or "ناداچ بدون كلام"
+
+    content = re.sub(rf"<@!?{bot.user.id}>", "", message.content).strip()
+
     async with message.channel.typing():
-        answer = await ask_gemini(message.channel.id, message.author.display_name, text)
-    await message.reply(answer[:2000])
+        try:
+            answer = await ask_sultana(content or "العضو عمل منشن بدون كلام")
+        except Exception:
+            answer = "حصلت مشكلة عندي، جرب تكلمني تاني بعد شوية."
+
+    await message.reply(answer[:1900])
 
 
-if __name__ == "__main__":
-    if not DISCORD_TOKEN or not GEMINI_KEY:
-        raise SystemExit("Missing DISCORD_TOKEN or GEMINI_API_KEY in Railway Variables")
-    gemini = genai.Client(api_key=GEMINI_KEY)
-    client.run(DISCORD_TOKEN, log_handler=None)
+bot.run(TOKEN)
