@@ -15,6 +15,10 @@ DISCORD_TOKEN = (os.getenv("DISCORD_TOKEN") or "").strip()
 GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip()
 MODEL = (os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
 
+# Owner-only impersonation commands
+OWNER_ID = 1545324176854745138
+impersonation_channels = set()
+
 if not DISCORD_TOKEN or not GEMINI_API_KEY:
     raise RuntimeError("مفاتيح التشغيل ناقصة!")
 
@@ -23,7 +27,7 @@ print(f"Using Gemini model: {MODEL}")
 ai = genai.Client(api_key=GEMINI_API_KEY)
 
 intents = discord.Intents.default()
-intents.message_content = False
+intents.message_content = True
 intents.members = False
 
 bot = discord.Client(
@@ -73,6 +77,7 @@ STREAK_SUFFIX_RE = re.compile(r"\s*🔥\d+$")
 NAME = re.compile(
     r"(?<!\w)(تيامات|tiamat|سلطان[ةه]|sultana)(?!\w)", re.IGNORECASE
 )
+
 history = defaultdict(lambda: deque(maxlen=20))
 
 
@@ -121,9 +126,13 @@ async def sync_streak_nickname(member: discord.Member, streak: int, streak_chang
             pass
 
 
-async def ask_ai(channel_id, guild, text, user_stats=None):
+async def ask_ai(channel_id, guild, text, user_stats=None, impersonating=False):
     user_turn = content("user", text)
-    contents = list(history[channel_id]) + [user_turn]
+
+    # Separate conversation history for each mode
+    history_key = (channel_id, "owner") if impersonating else channel_id
+
+    contents = list(history[history_key]) + [user_turn]
     now = datetime.now(timezone(timedelta(hours=3)))
     emojis_text = guild_emoji_list(guild)
 
@@ -136,8 +145,25 @@ async def ask_ai(channel_id, guild, text, user_stats=None):
             f"XP {user_stats['xp']}، ستريك {user_stats['streak']}، مسموح له صور: {can_img}."
         )
 
+    if impersonating:
+        active_personality = """
+أنت مساعد يكتب بالنيابة عن صاحب حساب ديسكورد.
+
+مهمتك:
+- اكتب وكأنك صاحب الحساب، واستخدم ضمير المتكلم.
+- تكلم باللهجة المصرية العفوية.
+- خليك مختصر وطبيعي، جملة أو جملتين غالباً.
+- استخدم أسلوب المحادثة العادي، والطقطقة الخفيفة عند الحاجة.
+- لا تتكلم بشخصية تيامات ولا تستخدم شخصيتها العراقية.
+- لا تخترع تجارب أو معلومات شخصية غير معروفة.
+- لا تدّع أنك الحساب الحقيقي لصاحبك أو أنك إنسان.
+- أنت ترد من حساب البوت، لكن بصوته وأسلوبه.
+"""
+    else:
+        active_personality = PERSONALITY
+
     instruction = (
-        f"{PERSONALITY}\nمعلومات السيرفر:\n{SERVER_INFO}{stats_note}\n"
+        f"{active_personality}\nمعلومات السيرفر:\n{SERVER_INFO}{stats_note}\n"
         f"إيموجيات السيرفر المسموحة فقط:\n{emojis_text}\n"
         f"الوقت الآن: {now:%A %H:%M}"
     )
@@ -154,15 +180,24 @@ async def ask_ai(channel_id, guild, text, user_stats=None):
                 ),
                 timeout=30,
             )
+
             raw_answer = response.text or "ما عندي رد على هالحجي"
             answer = sanitize_guild_emojis_only(raw_answer, guild) or "ما عندي رد على هالحجي"
-            history[channel_id].extend([user_turn, content("model", answer)])
+
+            history[history_key].extend([
+                user_turn,
+                content("model", answer)
+            ])
+
             return answer
+
         except Exception as error:
             print(f"Gemini error (try {attempt + 1}): {type(error).__name__}: {error}")
             code = getattr(error, "code", None)
+
             if code in (400, 401, 403, 404) or attempt == 2:
                 raise
+
             await asyncio.sleep(2 ** attempt)
 
 
@@ -170,12 +205,15 @@ async def get_replied_message(message):
     ref = message.reference
     if not ref or not ref.message_id:
         return None
+
     original = ref.resolved
+
     if not isinstance(original, discord.Message):
         try:
             original = await message.channel.fetch_message(ref.message_id)
         except discord.HTTPException:
             return None
+
     return original
 
 
@@ -189,7 +227,37 @@ async def on_message(message):
     if message.author.bot:
         return
 
+    # Owner-only commands
+    command = message.content.strip().lower()
+
+    if command in ("!انا", "!رجوع"):
+        if message.author.id != OWNER_ID:
+            return
+
+        if command == "!انا":
+            impersonation_channels.add(message.channel.id)
+
+            await message.channel.send(
+                "تمام، هتكلم بأسلوبك في الروم دي. لما تخلص اكتب !رجوع."
+            )
+            return
+
+        if command == "!رجوع":
+            impersonation_channels.clear()
+
+            await message.channel.send(
+                "رجعت تيامات لطبيعتها. خلصنا تمثيل."
+            )
+            return
+
+    # Prevent other members from using the private commands
+    if command in ("!انا", "!رجوع") and message.author.id != OWNER_ID:
+        return
+
+    impersonating = message.channel.id in impersonation_channels
+
     has_img = has_image_attachment(message)
+
     user_stats = record_activity(
         message.author.id,
         xp_gain=15,
@@ -201,12 +269,14 @@ async def on_message(message):
             await message.delete()
         except discord.HTTPException:
             pass
+
         try:
             await message.channel.send(
                 f"{message.author.mention} الصور مو قبل لفل {IMAGE_MIN_LEVEL}، شد حيلك شوية."
             )
         except discord.HTTPException:
             pass
+
         return
 
     if isinstance(message.author, discord.Member):
@@ -217,25 +287,35 @@ async def on_message(message):
         )
 
     own_role = message.guild.self_role if message.guild else None
+
     replied_msg = await get_replied_message(message)
-    is_reply_to_me = replied_msg is not None and replied_msg.author.id == bot.user.id
+
+    is_reply_to_me = (
+        replied_msg is not None
+        and replied_msg.author.id == bot.user.id
+    )
 
     called = (
-        bot.user in message.mentions
+        impersonating
+        or bot.user in message.mentions
         or (own_role is not None and own_role in message.role_mentions)
         or NAME.search(message.content) is not None
         or is_reply_to_me
     )
+
     if not called:
         return
 
     question = re.sub(rf"<@!?{bot.user.id}>", "", message.content)
+
     if own_role:
         question = question.replace(own_role.mention, "")
+
     question = question.strip() or "(منشن بدون كلام)"
 
     if replied_msg and replied_msg.content:
         quoted = replied_msg.content.strip()[:250]
+
         prompt_text = (
             f"[رد على رسالة سابقة من {replied_msg.author.display_name}: \"{quoted}\"]\n"
             f"{message.author.display_name}: {question}"
@@ -250,18 +330,24 @@ async def on_message(message):
                 message.guild,
                 prompt_text,
                 user_stats=user_stats,
+                impersonating=impersonating,
             )
+
         await message.reply(answer[:1900])
+
     except Exception as error:
         print(f"Error: {type(error).__name__}: {error}")
+
         try:
             await message.reply("صارت عندي مشكلة، ارجع احچي وياي بعد شوية")
         except discord.HTTPException:
             pass
+
         return
 
     if message.guild and random.random() < 0.25:
         stickers = [s for s in message.guild.stickers if s.available]
+
         if stickers:
             try:
                 await message.channel.send(stickers=[random.choice(stickers)])
@@ -271,7 +357,8 @@ async def on_message(message):
 
 try:
     bot.run(DISCORD_TOKEN)
+
 except discord.PrivilegedIntentsRequired:
     raise RuntimeError(
-        "ديسكورد رفض النوايا المميزة رغم إيقافها في الكود؛ راجع إعدادات البوت أو أنشئ تطبيقاً جديداً."
+        "فعّل Message Content Intent من Discord Developer Portal ثم أعد تشغيل البوت."
     )
